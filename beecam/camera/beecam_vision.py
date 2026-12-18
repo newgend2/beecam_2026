@@ -60,14 +60,22 @@ def yuv420_planes(flat: np.ndarray, width: int, height: int, stride: int) -> Yuv
     return Yuv420Planes(y=y, u=u, v=v, width=width, height=height)
 
 
+# The camera's YUV420 is full range (JPEG/sYCC), which is how Picamera2 writes
+# full frames. OpenCV's I420 conversion assumes limited "video" range and would
+# stretch contrast (darker shadows, brighter highlights), so squeeze the planes
+# into video range first; the conversion then reproduces the full-range colours.
+_Y_TO_VIDEO = np.clip(np.round(16.0 + np.arange(256) * 219.0 / 255.0), 0, 255).astype(np.uint8)
+_C_TO_VIDEO = np.clip(np.round(128.0 + (np.arange(256) - 128.0) * 224.0 / 255.0), 0, 255).astype(np.uint8)
+
+
 def i420_to_bgr(y: np.ndarray, u: np.ndarray, v: np.ndarray) -> np.ndarray:
-    """Convert separate (cropped) I420 planes to a BGR image."""
+    """Convert separate (cropped) full-range I420 planes to a BGR image."""
     h, w = y.shape
     h -= h % 4
     w -= w % 2
-    y = y[:h, :w]
-    u = u[: h // 2, : w // 2]
-    v = v[: h // 2, : w // 2]
+    y = _Y_TO_VIDEO[y[:h, :w]]
+    u = _C_TO_VIDEO[u[: h // 2, : w // 2]]
+    v = _C_TO_VIDEO[v[: h // 2, : w // 2]]
     packed = np.concatenate((
         np.ascontiguousarray(y).reshape(-1),
         np.ascontiguousarray(u).reshape(-1),
