@@ -16,9 +16,11 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from libcamera import controls
-from picamera2 import Picamera2
+from picamera2 import MappedArray, Picamera2
 from picamera2.devices import IMX500
 from picamera2.devices.imx500 import NetworkIntrinsics, postprocess_nanodet_detection
+
+import beecam_vision
 
 
 # Optional OLED dependencies. If unavailable, imaging still runs.
@@ -58,6 +60,13 @@ stale_tracks = []
 stale_next_track_id = 1
 stale_suppressed_total = 0
 last_stale_suppression_log = 0.0
+
+# Inference region on the full sensor as (x, y, w, h). Set by
+# configure_inference_roi(); detections are mapped back through it.
+inference_roi = None
+sensor_size = None  # (width, height) of the full pixel array
+live_preview = None
+detections_csv_lock = threading.Lock()
 
 hostname = socket.gethostname()
 DATA_ROOT = "/home/pi/data"
@@ -162,6 +171,24 @@ class AppConfig:
     timelapse_enabled: bool
     timelapse_interval_sec: float
 
+    roi_mode: str
+    roi_size: int
+    roi_offset_x: int | None
+    roi_offset_y: int | None
+
+    save_mode: str
+    crop_context: float
+    crop_min_px: int
+    jpeg_quality: int
+    write_detections_csv: bool
+
+    live_preview_enabled: bool
+    live_preview_bind: str
+    live_preview_port: int
+    live_preview_fps: float
+    live_preview_width: int
+    live_preview_jpeg_quality: int
+
     restart_on_exception: bool
     restart_delay_sec: float
     restart_backoff_max_sec: float
@@ -195,6 +222,7 @@ class SaveJob:
     image_path: str
     detection_count: int
     request: object
+    detections: list
     queued_monotonic: float | None
     queued_wall: str | None
     frame_age_ms: float | None
@@ -247,6 +275,11 @@ def str_to_bool(value: str, default: bool = False) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _optional_int(value):
+    value = (value or "").strip()
+    return int(value) if value else None
+
+
 def read_config(config_path: str) -> AppConfig:
     parser = configparser.ConfigParser()
     if not parser.read(config_path):
@@ -274,7 +307,7 @@ def read_config(config_path: str) -> AppConfig:
     analogue_gain = float(analogue_gain) if analogue_gain else None
 
     postprocess = get("model", "postprocess", fallback="").strip() or None
-    return AppConfig(
+    cfg_obj = AppConfig(
         model_path=os.path.expanduser(get("model", "model_path", fallback="")),
         labels_path=os.path.expanduser(get("model", "labels_path", fallback="")),
         save_root=os.path.expanduser(get("camera", "save_root")),
@@ -329,12 +362,35 @@ def read_config(config_path: str) -> AppConfig:
         timelapse_enabled=getbool("timelapse", "enabled", fallback=False),
         timelapse_interval_sec=getfloat("timelapse", "interval_sec", fallback=60.0),
 
+        roi_mode=get("roi", "mode", fallback="full").strip().lower(),
+        roi_size=getint("roi", "size", fallback=3040),
+        roi_offset_x=_optional_int(get("roi", "offset_x", fallback="")),
+        roi_offset_y=_optional_int(get("roi", "offset_y", fallback="")),
+
+        save_mode=get("saving", "save_mode", fallback="full").strip().lower(),
+        crop_context=getfloat("saving", "crop_context", fallback=1.5),
+        crop_min_px=getint("saving", "crop_min_px", fallback=256),
+        jpeg_quality=getint("saving", "jpeg_quality", fallback=92),
+        write_detections_csv=getbool("saving", "write_detections_csv", fallback=True),
+
+        live_preview_enabled=getbool("live_preview", "enabled", fallback=False),
+        live_preview_bind=get("live_preview", "bind", fallback="127.0.0.1").strip(),
+        live_preview_port=getint("live_preview", "port", fallback=8080),
+        live_preview_fps=getfloat("live_preview", "fps", fallback=4.0),
+        live_preview_width=getint("live_preview", "width", fallback=1014),
+        live_preview_jpeg_quality=getint("live_preview", "jpeg_quality", fallback=75),
+
         restart_on_exception=getbool("service", "restart_on_exception", fallback=True),
         restart_delay_sec=getfloat("service", "restart_delay_sec", fallback=2.0),
         restart_backoff_max_sec=getfloat("service", "restart_backoff_max_sec", fallback=300.0),
         restart_healthy_runtime_sec=getfloat("service", "restart_healthy_runtime_sec", fallback=120.0),
         exception_log_path=os.path.expanduser(get("logging", "exception_log_path", fallback=f"{DATA_ROOT}/logs/beecam_exception_log.csv")),
     )
+    if cfg_obj.roi_mode not in {"center_square", "full"}:
+        raise ValueError(f"[roi] mode must be center_square or full, not '{cfg_obj.roi_mode}'")
+    if cfg_obj.save_mode not in {"crops", "full", "both"}:
+        raise ValueError(f"[saving] save_mode must be crops, full or both, not '{cfg_obj.save_mode}'")
+    return cfg_obj
 
 
 def format_exception_name_and_message(exc: BaseException) -> str:
@@ -345,6 +401,7 @@ def cleanup_camera():
     global picam2, imx500, intrinsics, still_config, preview_config, capture_in_progress
     capture_in_progress = False
     stop_async_save_worker(timeout=5.0)
+    stop_live_preview()
     try:
         if picam2 is not None:
             picam2.stop()
@@ -432,6 +489,82 @@ def dated_images_dir(save_root: str):
     return images_dir
 
 
+def dated_subdir(save_root: str, name: str) -> str:
+    path = os.path.join(save_root, datetime.now().strftime("%Y-%m-%d"), name)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+DETECTIONS_CSV_HEADER = (
+    "image_stem,crop_file,label,confidence,"
+    "box_x,box_y,box_w,box_h,crop_x0,crop_y0,crop_x1,crop_y1,"
+    "track_id,full_image_saved\n"
+)
+
+
+def append_detections_csv(rows: list[str]):
+    if not rows or not cfg.write_detections_csv:
+        return
+    path = os.path.join(cfg.save_root, datetime.now().strftime("%Y-%m-%d"), "detections.csv")
+    with detections_csv_lock:
+        new_file = not os.path.exists(path)
+        with open(path, "a", encoding="utf-8") as f:
+            if new_file:
+                f.write(DETECTIONS_CSV_HEADER)
+            f.writelines(rows)
+
+
+def save_detection_outputs(job) -> None:
+    """Save what [saving] save_mode asks for from the request's full-res main buffer.
+
+    crops: a square JPEG around each detection (default)
+    full:  the whole 4056x3040 frame
+    both:  both
+    Box coordinates go to <date>/detections.csv (full-resolution pixels).
+    """
+    save_full = cfg.save_mode in ("full", "both")
+    save_crops = cfg.save_mode in ("crops", "both")
+
+    if save_full:
+        job.request.save(CAPTURE_STREAM, job.image_path)
+
+    rows = []
+    stream_cfg = job.request.config[CAPTURE_STREAM]
+    frame_w, frame_h = stream_cfg["size"]
+    crop_files = [None] * len(job.detections)
+    crop_rects = [None] * len(job.detections)
+
+    if save_crops and job.detections:
+        crops_dir = dated_subdir(cfg.save_root, "crops")
+        with MappedArray(job.request, CAPTURE_STREAM, reshape=False) as m:
+            planes = beecam_vision.yuv420_planes(m.array, frame_w, frame_h, stream_cfg.get("stride") or frame_w)
+            for i, det in enumerate(job.detections):
+                rect = beecam_vision.detection_crop_rect(
+                    det.main_box, frame_w, frame_h, cfg.crop_context, cfg.crop_min_px
+                )
+                bgr = beecam_vision.crop_bgr(planes, *rect)
+                label = category_label(det.category)
+                name = f"{job.stem}_d{i:02d}_{label}_{int(round(det.conf * 100)):02d}.jpg"
+                path = os.path.join(crops_dir, name)
+                if not beecam_vision.cv2.imwrite(path, bgr, [int(beecam_vision.cv2.IMWRITE_JPEG_QUALITY), cfg.jpeg_quality]):
+                    raise RuntimeError(f"Could not write crop {path}")
+                crop_files[i] = name
+                crop_rects[i] = rect
+
+    for i, det in enumerate(job.detections):
+        bx, by, bw, bh = det.main_box
+        rect = crop_rects[i] or ("", "", "", "")
+        rows.append(
+            f"{job.stem},{crop_files[i] or ''},{category_label(det.category)},{det.conf:.4f},"
+            f"{bx:.1f},{by:.1f},{bw:.1f},{bh:.1f},{rect[0]},{rect[1]},{rect[2]},{rect[3]},"
+            f"{det.track_id if det.track_id is not None else ''},{int(save_full)}\n"
+        )
+    append_detections_csv(rows)
+
+    if save_crops and not save_full:
+        job.image_path = os.path.join(dated_subdir(cfg.save_root, "crops"), f"{job.stem}_d*.jpg")
+
+
 def make_stem() -> str:
     now = datetime.now()
     ms = now.microsecond // 1000
@@ -443,13 +576,20 @@ def get_today_images_dir(save_root: str) -> str:
 
 
 def count_today_images(save_root: str) -> int:
-    images_dir = get_today_images_dir(save_root)
-    if not os.path.isdir(images_dir):
-        return 0
-    try:
-        return sum(1 for name in os.listdir(images_dir) if name.lower().endswith(".jpg"))
-    except Exception:
-        return 0
+    """Count today's saved frames: full images, or crop groups (one per frame)."""
+    day_dir = os.path.join(save_root, datetime.now().strftime("%Y-%m-%d"))
+    stems = set()
+    for sub in ("images", "crops"):
+        path = os.path.join(day_dir, sub)
+        if not os.path.isdir(path):
+            continue
+        try:
+            for name in os.listdir(path):
+                if name.lower().endswith(".jpg"):
+                    stems.add(name.split("_d", 1)[0] if sub == "crops" else name[:-4])
+        except Exception:
+            pass
+    return len(stems)
 
 
 def existing_path_for_usage(path: str) -> str:
@@ -751,24 +891,63 @@ class StorageMonitor(threading.Thread):
             self.stop_event.wait(cfg.storage_check_interval_sec)
 
 
+def inference_coords_to_stream(coords, metadata: dict, stream: str) -> tuple:
+    """Map normalized (y0, x0, y1, x1) model coords to (x, y, w, h) in a stream.
+
+    Picamera2's convert_inference_coords() scales the normalized coords over the
+    whole sensor and ignores the inference ROI offset, which misplaces boxes when
+    the ROI is the centre 3040x3040 square. Coords are relative to the ROI here,
+    so map them through it to full-sensor pixels, then through ScalerCrop to the
+    stream.
+    """
+    y0, x0, y1, x1 = [min(1.0, max(0.0, float(v))) for v in coords]
+    rx, ry, rw, rh = inference_roi
+    fx0 = rx + x0 * rw
+    fy0 = ry + y0 * rh
+    fx1 = rx + x1 * rw
+    fy1 = ry + y1 * rh
+
+    sensor_w, sensor_h = sensor_size
+    raw_w, raw_h = picam2.camera_configuration()["raw"]["size"]
+    cx, cy, cw, ch = metadata.get("ScalerCrop", (0, 0, raw_w, raw_h))
+    # ScalerCrop is in raw-mode pixels; express it on the full pixel array.
+    kx = sensor_w / float(raw_w)
+    ky = sensor_h / float(raw_h)
+    cx, cy, cw, ch = cx * kx, cy * ky, cw * kx, ch * ky
+
+    out_w, out_h = picam2.camera_configuration()[stream]["size"]
+    sx = out_w / float(cw)
+    sy = out_h / float(ch)
+    x = max(0.0, min(float(out_w), (fx0 - cx) * sx))
+    y = max(0.0, min(float(out_h), (fy0 - cy) * sy))
+    x2 = max(0.0, min(float(out_w), (fx1 - cx) * sx))
+    y2 = max(0.0, min(float(out_h), (fy1 - cy) * sy))
+    return x, y, max(1.0, x2 - x), max(1.0, y2 - y)
+
+
 class Detection:
     def __init__(self, coords, category, conf, metadata):
         self.category = int(category)
         self.conf = float(conf)
-        try:
-            self.box = imx500.convert_inference_coords(coords, metadata, picam2, stream=DETECTION_STREAM)
-        except TypeError as e:
-            if "stream" not in str(e):
-                raise
-            # Older Picamera2 releases only convert to the main stream. Main is
-            # full-res in model mode, so convert back to preview/lores tracking
-            # coordinates.
-            box = imx500.convert_inference_coords(coords, metadata, picam2)
-            self.box = scale_box_still_to_preview(*box)
+        # Stale tracking runs in lores coordinates; crops use main (full-res).
+        self.box = inference_coords_to_stream(coords, metadata, DETECTION_STREAM)
+        self.main_box = inference_coords_to_stream(coords, metadata, CAPTURE_STREAM)
+        self.track_id = None
+        self.track_age = None
+
+
+def category_label(category: int) -> str:
+    labels = getattr(intrinsics, "labels", None) or []
+    if 0 <= category < len(labels) and labels[category] and labels[category] != "-":
+        return labels[category]
+    return f"class{category}"
 
 
 def parse_detections(metadata: dict):
     global last_detections
+
+    if inference_roi is None:
+        return []
 
     np_outputs = imx500.get_outputs(metadata, add_batch=True)
     _, input_h = imx500.get_input_size()
@@ -1017,6 +1196,8 @@ def filter_stale_detections(detections):
         if track is None:
             track = create_stale_track(detection, now_mono)
             matched_track_ids.add(track.id)
+            detection.track_id = track.id
+            detection.track_age = 0.0
             fresh.append(detection)
             continue
 
@@ -1041,6 +1222,8 @@ def filter_stale_detections(detections):
             fresh.append(detection)
 
         update_track_from_detection(track, detection, now_mono)
+        detection.track_id = track.id
+        detection.track_age = now_mono - track.first_seen
 
     if (
         cfg.log_stale_detections
@@ -1126,7 +1309,7 @@ class AsyncSaveWorker(threading.Thread):
 
             success = False
             try:
-                job.request.save(CAPTURE_STREAM, job.image_path)
+                save_detection_outputs(job)
 
                 if cfg.log_capture_queue and job.queued_monotonic is not None:
                     save_delay_ms = (time.monotonic() - job.queued_monotonic) * 1000.0
@@ -1264,7 +1447,10 @@ def queue_capture_still(stem: str, detections, request, metadata):
     if save_queue is None:
         raise RuntimeError("Async save worker is not running")
 
-    images_dir = dated_images_dir(cfg.save_root)
+    if cfg.save_mode in ("full", "both"):
+        images_dir = dated_images_dir(cfg.save_root)
+    else:
+        images_dir = get_today_images_dir(cfg.save_root)
     image_path = os.path.join(images_dir, f"{stem}.jpg")
     queued_monotonic = None
     queued_wall = None
@@ -1278,6 +1464,7 @@ def queue_capture_still(stem: str, detections, request, metadata):
         image_path=image_path,
         detection_count=len(detections) if detections is not None else 0,
         request=request,
+        detections=list(detections) if detections is not None else [],
         queued_monotonic=queued_monotonic,
         queued_wall=queued_wall,
         frame_age_ms=frame_age_ms,
@@ -1357,7 +1544,8 @@ def build_camera_objects():
         intrinsics.bbox_order = cfg.bbox_order
         intrinsics.bbox_normalization = cfg.bbox_normalization
         intrinsics.ignore_dash_labels = cfg.ignore_dash_labels
-        intrinsics.preserve_aspect_ratio = cfg.preserve_aspect_ratio
+        # The centre-square ROI replaces the IMX500 auto aspect-ratio crop.
+        intrinsics.preserve_aspect_ratio = cfg.preserve_aspect_ratio and cfg.roi_mode == "full"
         if cfg.postprocess is not None:
             intrinsics.postprocess = cfg.postprocess
 
@@ -1420,11 +1608,32 @@ def build_camera_objects():
         )
 
 def configure_inference_roi():
+    global inference_roi, sensor_size
     if imx500 is None or intrinsics is None:
         return
 
+    full_w, full_h = picam2.camera_properties.get("PixelArraySize", (cfg.still_width, cfg.still_height))
+    sensor_size = (int(full_w), int(full_h))
+
+    if cfg.roi_mode == "center_square":
+        side = min(int(cfg.roi_size), sensor_size[0], sensor_size[1])
+        x = cfg.roi_offset_x if cfg.roi_offset_x is not None else (sensor_size[0] - side) // 2
+        y = cfg.roi_offset_y if cfg.roi_offset_y is not None else (sensor_size[1] - side) // 2
+        x = max(0, min(sensor_size[0] - side, int(x)))
+        y = max(0, min(sensor_size[1] - side, int(y)))
+        inference_roi = (x, y, side, side)
+        imx500.set_inference_roi_abs(inference_roi)
+        if cfg.log_startup:
+            print(f"IMX500 inference ROI: centre square {inference_roi} input_size={imx500.get_input_size()}", flush=True)
+        return
+
+    inference_roi = (0, 0, sensor_size[0], sensor_size[1])
     if intrinsics.preserve_aspect_ratio:
         imx500.set_auto_aspect_ratio()
+        in_w, in_h = imx500.get_input_size()
+        crop_h = sensor_size[1]
+        crop_w = min(sensor_size[0], int(round(crop_h * in_w / float(in_h))))
+        inference_roi = ((sensor_size[0] - crop_w) // 2, 0, crop_w, crop_h)
         if cfg.log_startup:
             print(f"IMX500 inference ROI: auto aspect ratio input_size={imx500.get_input_size()}", flush=True)
         return
@@ -1437,8 +1646,86 @@ def configure_inference_roi():
         pass
 
     imx500.set_inference_roi_abs(full_roi)
+    inference_roi = tuple(int(v) for v in full_roi)
     if cfg.log_startup:
         print(f"IMX500 inference ROI: full sensor {full_roi}", flush=True)
+
+
+last_preview_boxes: list = []
+
+
+def start_live_preview():
+    """Start the browser live view if [live_preview] enabled = true."""
+    global live_preview
+    if not cfg.live_preview_enabled or cfg.timelapse_enabled or live_preview is not None:
+        return
+
+    def _status():
+        with status_lock:
+            return {"saved_today": status.image_count_today, "state": status.state}
+
+    try:
+        live_preview = beecam_vision.LivePreview(
+            bind=cfg.live_preview_bind,
+            port=cfg.live_preview_port,
+            fps=cfg.live_preview_fps,
+            jpeg_quality=cfg.live_preview_jpeg_quality,
+            max_width=cfg.live_preview_width,
+            status_fn=_status,
+        )
+        live_preview.start()
+        print(
+            f"Live preview on http://{cfg.live_preview_bind}:{cfg.live_preview_port}/ "
+            f"(from your laptop: ssh -L {cfg.live_preview_port}:localhost:{cfg.live_preview_port} pi@{hostname}.local)",
+            flush=True,
+        )
+    except Exception as e:
+        # The preview is a convenience; never let it stop capture.
+        live_preview = None
+        log_exception_event("live_preview_error", "Live preview failed to start", e)
+        print(f"Live preview failed to start: {e}", file=sys.stderr, flush=True)
+
+
+def stop_live_preview():
+    global live_preview
+    if live_preview is not None:
+        live_preview.stop()
+        live_preview = None
+
+
+def submit_live_preview(request, detections, fresh, stale, has_current_inference, captured):
+    """Hand a downscaled frame and its boxes to the preview thread (only while someone watches)."""
+    global last_preview_boxes
+    if has_current_inference:
+        stale_ids = {id(d) for d in stale}
+        last_preview_boxes = [
+            beecam_vision.PreviewBox(
+                box=d.main_box,
+                label=category_label(d.category),
+                conf=d.conf,
+                stale=id(d) in stale_ids,
+                track_id=d.track_id,
+                track_age=d.track_age,
+            )
+            for d in detections
+        ]
+    if not live_preview.wants_frame():
+        return
+    try:
+        stream_cfg = request.config[CAPTURE_STREAM]
+        w, h = stream_cfg["size"]
+        with MappedArray(request, CAPTURE_STREAM, reshape=False) as m:
+            planes = beecam_vision.yuv420_planes(m.array, w, h, stream_cfg.get("stride") or w)
+            small, scale = beecam_vision.grab_decimated_planes(planes, cfg.live_preview_width)
+        live_preview.submit(beecam_vision.PreviewFrame(
+            planes=small,
+            scale=scale,
+            boxes=list(last_preview_boxes),
+            roi=inference_roi,
+            captured=captured,
+        ))
+    except Exception as e:
+        log_exception_event("live_preview_error", "Live preview frame failed", e)
 
 
 def stay_alive_storage_locked(stop_event: threading.Event):
@@ -1523,6 +1810,7 @@ def main():
             start_async_save_worker()
 
         configure_inference_roi()
+        start_live_preview()
 
         with status_lock:
             status.state = "TIMELAPSE" if cfg.timelapse_enabled else "SCANNING"
@@ -1581,6 +1869,10 @@ def main():
 
                 if fresh_detections and has_current_inference:
                     capture_succeeded = capture_full_res_image(fresh_detections, request, metadata)
+
+                if live_preview is not None:
+                    submit_live_preview(request, detections, fresh_detections, stale_detections,
+                                        has_current_inference, capture_succeeded)
             finally:
                 request.release()
 
@@ -1633,6 +1925,7 @@ def main():
             pass
 
         stop_async_save_worker(timeout=10.0)
+        stop_live_preview()
 
         try:
             if picam2 is not None:

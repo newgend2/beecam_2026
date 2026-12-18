@@ -3,6 +3,14 @@ set -euo pipefail
 
 UTIL_DIR="/home/pi/wittypi"
 TIMEZONE="America/Los_Angeles"
+SCHEDULE_CONF="/home/pi/data/configs/schedule.conf"
+# Use the time zone from schedule.conf when it sets one.
+if [ -r "$SCHEDULE_CONF" ]; then
+    conf_tz="$(awk -F= '/^[[:space:]]*TIMEZONE[[:space:]]*=/{v=$2; sub(/[[:space:]]+#.*$/,"",v); gsub(/^[ \t]+|[ \t]+$/,"",v); print v; exit}' "$SCHEDULE_CONF" 2>/dev/null || true)"
+    if [ -n "${conf_tz:-}" ] && [ -e "/usr/share/zoneinfo/${conf_tz}" ]; then
+        TIMEZONE="$conf_tz"
+    fi
+fi
 NTP_WAIT_SECONDS=20
 WITTYPI_LOG="${UTIL_DIR}/wittyPi.log"
 TIME_UNKNOWN_MARKER="/home/pi/data/.time_unknown"
@@ -26,6 +34,20 @@ wait_for_ntp_sync() {
             return 0
         fi
         sleep 1
+    done
+    return 1
+}
+
+wifi_route_up() {
+    # A WiFi interface that is up and carries the default route. Field cameras
+    # with no WiFi configured skip this quickly, like the wired check.
+    local dev
+    for dev in /sys/class/net/wlan*; do
+        [ -e "$dev" ] || continue
+        if [ "$(cat "$dev/operstate" 2>/dev/null || echo down)" = "up" ] \
+            && ip -4 route show default dev "$(basename "$dev")" 2>/dev/null | grep -q default; then
+            return 0
+        fi
     done
     return 1
 }
@@ -105,8 +127,8 @@ log "Enabling NTP"
 sudo timedatectl set-ntp true
 
 ntp_ok=0
-if ! wired_link_up; then
-    log "No wired Ethernet link detected; skipping NTP wait and keeping RTC-derived time"
+if ! wired_link_up && ! wifi_route_up; then
+    log "No wired Ethernet link or connected WiFi detected; skipping NTP wait and keeping RTC-derived time"
 elif wait_for_ntp_sync; then
     log "NTP synchronized successfully"
     ntp_ok=1

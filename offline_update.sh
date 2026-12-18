@@ -8,7 +8,7 @@ REMOTE_SETUP="/home/pi/setup"
 REMOTE_DATA_ROOT="/home/pi/data"
 SSH_CONTROL_DIR=""
 SSH_CONTROL_PATH=""
-BOMBUS_MODEL_DIR="${SCRIPT_DIR}/beecam/camera/packerout/bombus_model_v1"
+BOMBUS_MODEL_DIR="${SCRIPT_DIR}/beecam/camera/packerout/insect_r7_roi3040"
 BOMBUS_MODEL_RPK="${BOMBUS_MODEL_DIR}/network.rpk"
 BOMBUS_MODEL_LABELS="${BOMBUS_MODEL_DIR}/labels.txt"
 

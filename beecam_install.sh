@@ -11,7 +11,7 @@ VIDEO_ARG="video=HDMI-A-1:800x480@60D"
 COHERENT_POOL_ARG="coherent_pool=2M"
 RUN_APT_UPDATE="${BEECAM_APT_UPDATE:-1}"
 RUN_FULL_UPGRADE="${BEECAM_FULL_UPGRADE:-0}"
-BOMBUS_MODEL_DIR="${SCRIPT_DIR}/beecam/camera/packerout/bombus_model_v1"
+MODEL_DIR="${SCRIPT_DIR}/beecam/camera/packerout/insect_r7_roi3040"
 
 log() {
     echo
@@ -190,6 +190,7 @@ install_beecam_files() {
     sudo find "${PI_HOME}/beecam/camera" -maxdepth 1 -type f -name '*.py' \
         ! -name 'beecam_capture_final.py' \
         ! -name 'beecam_preview.py' \
+        ! -name 'beecam_vision.py' \
         -delete
     sudo chown -R pi:pi "${PI_HOME}/beecam"
 
@@ -208,6 +209,13 @@ install_beecam_files() {
         ensure_config_key "${DATA_CONFIG_DIR}/schedule.conf" "WITTYPI_LOW_VOLTAGE_THRESHOLD" "3.5"
         ensure_config_key "${DATA_CONFIG_DIR}/schedule.conf" "WITTYPI_RECOVERY_VOLTAGE_THRESHOLD" "4.0"
     fi
+}
+
+install_helper_commands() {
+    log "Installing BeeCam helper commands (beecam-status, beecam-apply)"
+    sudo install -m 0755 "${SCRIPT_DIR}/scripts/beecam-status" /usr/local/bin/beecam-status
+    sudo install -m 0755 "${SCRIPT_DIR}/scripts/beecam-apply" /usr/local/bin/beecam-apply
+    sudo install -m 0755 "${SCRIPT_DIR}/scripts/beecam-clock-sync.sh" /usr/local/sbin/beecam-clock-sync.sh
 }
 
 install_boot_files() {
@@ -320,14 +328,15 @@ main() {
 
     require_file "${SCRIPT_DIR}/configs/camera_config_final.ini"
     require_file "${SCRIPT_DIR}/configs/schedule.conf"
-    require_nonempty_file "${BOMBUS_MODEL_DIR}/network.rpk"
-    require_nonempty_file "${BOMBUS_MODEL_DIR}/labels.txt"
+    require_nonempty_file "${MODEL_DIR}/network.rpk"
+    require_nonempty_file "${MODEL_DIR}/labels.txt"
 
     install_data_initializer
     install_apt_packages
     install_python_packages
     install_wittypi
     install_beecam_files
+    install_helper_commands
     install_boot_files
     install_systemd_services
     apply_wittypi_schedule_now

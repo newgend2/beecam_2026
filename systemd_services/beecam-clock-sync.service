@@ -1,0 +1,12 @@
+[Unit]
+Description=BeeCam: copy network time to the RTCs and re-arm the Witty Pi schedule
+After=beecam-init-data.service time-sync.target
+Wants=time-sync.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/beecam-clock-sync.sh
+TimeoutStartSec=420
+
+[Install]
+WantedBy=multi-user.target

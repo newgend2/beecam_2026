@@ -54,6 +54,8 @@ dtoverlay=dwc2,dr_mode=host
 [all]
 dtparam=i2c1=on
 dtparam=i2c_arm=on
-dtoverlay=disable-wifi
+# Student build: WiFi stays ON so the camera can be reached over ssh.
+# Field cameras disable it to save power: uncomment the next line for that.
+#dtoverlay=disable-wifi
 dtoverlay=disable-bt
 dtoverlay=i2c-rtc,ds3231

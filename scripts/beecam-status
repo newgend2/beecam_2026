@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# One-screen health check for a BeeCam.
+DATA=/home/pi/data
+CONF="${DATA}/configs/camera_config_final.ini"
+WPI=/home/pi/wittypi/schedule.wpi
+host="$(hostname)"
+ok()   { printf '  \033[32mOK\033[0m    %s\n' "$*"; }
+bad()  { printf '  \033[31mCHECK\033[0m %s\n' "$*"; }
+info() { printf '        %s\n' "$*"; }
+
+echo "BeeCam status for ${host}  ($(cat /home/pi/beecam/VERSION 2>/dev/null || echo '?'))"
+echo
+echo "Clock"
+if [[ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" == "yes" ]]; then
+    ok "time $(date '+%Y-%m-%d %H:%M:%S %Z') (network-synced)"
+else
+    bad "time $(date '+%Y-%m-%d %H:%M:%S %Z') (not network-synced: is it right?)"
+fi
+rtc="$(sudo -n hwclock -r 2>/dev/null)" && info "DS3231 RTC: ${rtc}" || bad "DS3231 RTC not readable"
+
+echo
+echo "Hardware"
+if [[ -c /dev/i2c-1 ]]; then
+    scan="$(sudo -n i2cdetect -y 1 2>/dev/null)"
+    grep -Eq ' 08( |$)' <<<"$scan" && ok "Witty Pi found (0x08)" || bad "Witty Pi not found on I2C (0x08)"
+    grep -Eq ' (68|UU)( |$)' <<<"$scan" && ok "RTC found (0x68)" || bad "DS3231 RTC not found (0x68)"
+    grep -Eq ' 3c( |$)' <<<"$scan" && ok "OLED found (0x3c)" || info "No OLED display (optional)"
+else
+    bad "I2C bus not active yet (reboot after install)"
+fi
+if command -v rpicam-hello >/dev/null && rpicam-hello --list-cameras 2>/dev/null | grep -q imx500; then
+    ok "AI camera detected"
+elif systemctl is-active --quiet beecam.service; then
+    ok "AI camera in use by beecam.service"
+else
+    bad "AI camera not detected (check the ribbon cable)"
+fi
+
+echo
+echo "Schedule (edit ~/data/configs/schedule.conf, then run beecam-apply)"
+if [[ -r "$WPI" ]]; then
+    grep -E '^# (Startup|Shutdown) at:' "$WPI" | sed 's/^# /        /'
+else
+    bad "no Witty Pi schedule yet"
+fi
+
+echo
+echo "Camera service"
+if systemctl is-active --quiet beecam.service; then
+    ok "beecam.service running"
+else
+    bad "beecam.service not running (start: sudo systemctl start beecam.service)"
+fi
+day="$(date +%F)"
+crops=$(ls "${DATA}/images_and_labels/${day}/crops" 2>/dev/null | wc -l)
+full=$(ls "${DATA}/images_and_labels/${day}/images" 2>/dev/null | wc -l)
+info "saved today: ${crops} crops, ${full} full frames  (${DATA}/images_and_labels/${day}/)"
+info "disk: $(df -h "$DATA" | awk 'NR==2{print $3" used of "$2" ("$5")"}')"
+
+echo
+echo "Live view"
+if grep -Eq '^[[:space:]]*enabled[[:space:]]*=[[:space:]]*(true|yes|on|1)' <(awk '/^\[live_preview\]/{f=1;next} /^\[/{f=0} f' "$CONF" 2>/dev/null); then
+    port="$(awk -F= '/^\[live_preview\]/{f=1;next} /^\[/{f=0} f && $1 ~ /port/{gsub(/ /,"",$2); print $2}' "$CONF")"
+    port="${port:-8080}"
+    info "on your laptop:  ssh -L ${port}:localhost:${port} pi@${host}.local"
+    info "then open:       http://localhost:${port}"
+else
+    info "disabled ([live_preview] enabled = false)"
+fi

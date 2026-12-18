@@ -14,7 +14,7 @@ WITTYPI_DIR="${PI_HOME}/wittypi"
 CAPTURE_SCRIPT="beecam_capture_final.py"
 REPO_BOOT_DIR="${REPO_DIR}/boot_firmware"
 BOOT_APPLY_SCRIPT="${SCRIPT_DIR}/beecam-apply-boot-config.sh"
-BOMBUS_MODEL_RELATIVE_DIR="beecam/camera/packerout/bombus_model_v1"
+BOMBUS_MODEL_RELATIVE_DIR="beecam/camera/packerout/insect_r7_roi3040"
 BOMBUS_MODEL_RPK="${REPO_DIR}/${BOMBUS_MODEL_RELATIVE_DIR}/network.rpk"
 BOMBUS_MODEL_LABELS="${REPO_DIR}/${BOMBUS_MODEL_RELATIVE_DIR}/labels.txt"
 DO_GIT_PULL=false
@@ -194,10 +194,11 @@ sudo rm -f \
 sudo find "${APP_DIR}/camera" -maxdepth 1 -type f -name '*.py' \
     ! -name "${CAPTURE_SCRIPT}" \
     ! -name 'beecam_preview.py' \
+    ! -name 'beecam_vision.py' \
     -delete
 sudo chown -R pi:pi "$APP_DIR"
-require_nonempty_file "${APP_DIR}/camera/packerout/bombus_model_v1/network.rpk"
-require_nonempty_file "${APP_DIR}/camera/packerout/bombus_model_v1/labels.txt"
+require_nonempty_file "${APP_DIR}/camera/packerout/insect_r7_roi3040/network.rpk"
+require_nonempty_file "${APP_DIR}/camera/packerout/insect_r7_roi3040/labels.txt"
 
 log "Replacing ${DATA_CONFIG_DIR} from repo configs"
 sudo rm -rf "$DATA_CONFIG_DIR"
@@ -238,6 +239,11 @@ done
 log "Updating boot firmware (CMA / coherent_pool)"
 sudo install -m 0755 "$BOOT_APPLY_SCRIPT" /usr/local/sbin/beecam-apply-boot-config.sh
 sudo /usr/local/sbin/beecam-apply-boot-config.sh "$REPO_BOOT_DIR" "${BACKUP_ROOT}/boot"
+
+log "Updating BeeCam helper commands"
+sudo install -m 0755 "${REPO_DIR}/scripts/beecam-status" /usr/local/bin/beecam-status
+sudo install -m 0755 "${REPO_DIR}/scripts/beecam-apply" /usr/local/bin/beecam-apply
+sudo install -m 0755 "${REPO_DIR}/scripts/beecam-clock-sync.sh" /usr/local/sbin/beecam-clock-sync.sh
 
 log "Applying Witty Pi power settings and arming updated schedule"
 sudo "${WITTYPI_DIR}/beforeScript.sh"

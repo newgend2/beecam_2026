@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Apply edits to ~/data/configs/*: check the camera config, re-arm the
+# Witty Pi schedule from schedule.conf, and restart the camera service.
+set -euo pipefail
+CONFIG=/home/pi/data/configs/camera_config_final.ini
+WITTYPI_DIR=/home/pi/wittypi
+
+echo "Checking ${CONFIG} ..."
+if ! /usr/bin/python3 - "$CONFIG" <<'PY'
+import sys
+config_path = sys.argv[1]
+sys.path.insert(0, "/home/pi/beecam/camera")
+try:
+    import beecam_capture_final as b
+except Exception as e:
+    print(f"  could not load the camera code: {e}")
+    sys.exit(1)
+try:
+    b.read_config(config_path)
+except Exception as e:
+    print(f"  CONFIG ERROR: {e}")
+    sys.exit(1)
+print("  camera config OK")
+PY
+then
+    echo "Fix the error above, then run beecam-apply again." >&2
+    exit 1
+fi
+
+if [[ -c /dev/i2c-1 && -x "${WITTYPI_DIR}/runScript.sh" ]]; then
+    echo "Re-arming the Witty Pi schedule from schedule.conf ..."
+    sudo "${WITTYPI_DIR}/beforeScript.sh"
+    sudo "${WITTYPI_DIR}/runScript.sh" >/dev/null || true
+    grep -E '^# (Startup|Shutdown) at:' "${WITTYPI_DIR}/schedule.wpi" 2>/dev/null | sed 's/^# /  /' || true
+else
+    echo "Witty Pi not ready (I2C off or not installed); schedule not changed."
+fi
+
+echo "Restarting the camera service ..."
+sudo systemctl restart beecam.service
+sleep 2
+systemctl --no-pager --lines=0 status beecam.service | head -3
+echo "Done. Watch it with: journalctl -u beecam.service -f"
