@@ -244,6 +244,7 @@ sudo /usr/local/sbin/beecam-apply-boot-config.sh "$REPO_BOOT_DIR" "${BACKUP_ROOT
 log "Updating BeeCam helper commands"
 sudo install -m 0755 "${REPO_DIR}/scripts/beecam-status" /usr/local/bin/beecam-status
 sudo install -m 0755 "${REPO_DIR}/scripts/beecam-apply" /usr/local/bin/beecam-apply
+sudo install -m 0755 "${REPO_DIR}/scripts/beecam-use-model" /usr/local/bin/beecam-use-model
 sudo install -m 0755 "${REPO_DIR}/scripts/beecam-clock-sync.sh" /usr/local/sbin/beecam-clock-sync.sh
 
 log "Applying Witty Pi power settings and arming updated schedule"

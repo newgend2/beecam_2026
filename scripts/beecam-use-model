@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Switch the detection model.
+#
+#   beecam-use-model                 list available models and show the current one
+#   beecam-use-model NAME [THRESH]   use model NAME, optionally set the confidence threshold
+#
+# Models are folders holding network.rpk and labels.txt, in either
+#   /home/pi/beecam/camera/packerout/   (installed with BeeCam)
+#   /home/pi/data/models/               (your own; survives BeeCam updates)
+set -euo pipefail
+CONFIG=/home/pi/data/configs/camera_config_final.ini
+DIRS=(/home/pi/data/models /home/pi/beecam/camera/packerout)
+
+current="$(awk -F= '/^\[model\]/{f=1;next} /^\[/{f=0} f && $1 ~ /^[[:space:]]*model_path[[:space:]]*$/{gsub(/^[ \t]+|[ \t]+$/,"",$2); print $2}' "$CONFIG")"
+
+if [[ $# -eq 0 ]]; then
+    echo "Current model: ${current}"
+    echo "Available:"
+    for d in "${DIRS[@]}"; do
+        for m in "$d"/*/network.rpk; do
+            [[ -e "$m" ]] && echo "  $(basename "$(dirname "$m")")   ($(dirname "$m"))"
+        done
+    done
+    exit 0
+fi
+
+name="$1"; thresh="${2:-}"
+model_dir=""
+for d in "${DIRS[@]}"; do
+    if [[ -s "$d/$name/network.rpk" ]]; then model_dir="$d/$name"; break; fi
+done
+if [[ -z "$model_dir" ]]; then
+    echo "No model named '$name' (need <folder>/network.rpk). Run beecam-use-model to list them." >&2
+    exit 1
+fi
+if [[ -n "$thresh" ]] && ! [[ "$thresh" =~ ^0?\.[0-9]+$ ]]; then
+    echo "Threshold must be a number between 0 and 1, e.g. 0.30" >&2
+    exit 1
+fi
+
+cp "$CONFIG" "${CONFIG}.bak"
+python3 - "$CONFIG" "$model_dir" "$thresh" <<'PY'
+import re, sys
+path, model_dir, thresh = sys.argv[1:4]
+lines = open(path, encoding="utf-8").read().split("\n")
+section = None
+for i, line in enumerate(lines):
+    m = re.match(r"^\[(.+)\]\s*$", line)
+    if m:
+        section = m.group(1)
+        continue
+    if section != "model":
+        continue
+    if re.match(r"^\s*model_path\s*=", line):
+        lines[i] = f"model_path = {model_dir}/network.rpk"
+    elif re.match(r"^\s*labels_path\s*=", line):
+        lines[i] = f"labels_path = {model_dir}/labels.txt"
+    elif thresh and re.match(r"^\s*threshold\s*=", line):
+        lines[i] = f"threshold = {thresh}"
+open(path, "w", encoding="utf-8").write("\n".join(lines))
+PY
+echo "Model set to ${model_dir}${thresh:+ (threshold ${thresh})}. Previous config saved as ${CONFIG}.bak"
+echo "The first start with a new model takes about 2 minutes while it loads onto the camera."
+exec beecam-apply

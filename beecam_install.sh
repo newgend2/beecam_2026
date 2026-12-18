@@ -216,6 +216,7 @@ install_helper_commands() {
     log "Installing BeeCam helper commands (beecam-status, beecam-apply)"
     sudo install -m 0755 "${SCRIPT_DIR}/scripts/beecam-status" /usr/local/bin/beecam-status
     sudo install -m 0755 "${SCRIPT_DIR}/scripts/beecam-apply" /usr/local/bin/beecam-apply
+    sudo install -m 0755 "${SCRIPT_DIR}/scripts/beecam-use-model" /usr/local/bin/beecam-use-model
     sudo install -m 0755 "${SCRIPT_DIR}/scripts/beecam-clock-sync.sh" /usr/local/sbin/beecam-clock-sync.sh
 }
 
