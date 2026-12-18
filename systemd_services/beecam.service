@@ -40,9 +40,10 @@ RestartSec=5
 StandardOutput=journal
 StandardError=journal
 
-# When stopping the service, give it up to 10 seconds to exit cleanly
+# When stopping the service, give it up to 30 seconds to exit cleanly
+# (pending image saves are flushed first)
 # before systemd escalates termination.
-TimeoutStopSec=10
+TimeoutStopSec=30
 
 
 [Install]

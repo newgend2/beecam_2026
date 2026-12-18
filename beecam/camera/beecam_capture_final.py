@@ -1952,6 +1952,13 @@ def main():
             ])
             time.sleep(2.0)
             oled.clear()
+            # Saves are drained and the camera is stopped. Skip Python's
+            # interpreter teardown: on a 416 MB Pi Zero 2 W it pages large
+            # camera buffers back in from swap and can outlast systemd's
+            # stop timeout, which then SIGKILLs the service.
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(0)
         else:
             _oled_show_safe(oled, [
                 f"{hostname} {datetime.now().strftime('%m-%d %H:%M')}",
