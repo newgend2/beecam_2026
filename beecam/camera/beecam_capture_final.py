@@ -2,6 +2,7 @@
 
 import argparse
 import configparser
+import faulthandler
 import os
 import queue
 import re
@@ -1741,6 +1742,9 @@ def stay_alive_storage_locked(stop_event: threading.Event):
 
 def main():
     global cfg
+
+    # `kill -USR1 <pid>` prints every thread's stack to the journal (debugging hangs).
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
 
     args = get_args()
     cfg = read_config(args.config)
