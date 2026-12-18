@@ -5,6 +5,11 @@ set -euo pipefail
 CONFIG=/home/pi/data/configs/camera_config_final.ini
 WITTYPI_DIR=/home/pi/wittypi
 
+# Stop capture first: on a Pi Zero 2 W the check and Witty Pi re-arm run
+# several times faster when the camera isn't holding most of the memory.
+echo "Stopping the camera service ..."
+sudo systemctl stop beecam.service || true
+
 echo "Checking ${CONFIG} ..."
 if ! /usr/bin/python3 - "$CONFIG" <<'PY'
 import sys
@@ -23,7 +28,7 @@ except Exception as e:
 print("  camera config OK")
 PY
 then
-    echo "Fix the error above, then run beecam-apply again." >&2
+    echo "Fix the error above, then run beecam-apply again. (The camera stays stopped until then.)" >&2
     exit 1
 fi
 
@@ -36,8 +41,8 @@ else
     echo "Witty Pi not ready (I2C off or not installed); schedule not changed."
 fi
 
-echo "Restarting the camera service ..."
-sudo systemctl restart beecam.service
+echo "Starting the camera service ..."
+sudo systemctl start beecam.service
 sleep 2
 systemctl --no-pager --lines=0 status beecam.service | head -3
 echo "Done. Watch it with: journalctl -u beecam.service -f"
