@@ -314,7 +314,8 @@ class LivePreview:
     def _single(self, handler):
         self._add_client(1)
         try:
-            jpeg, _ = self._wait_jpeg(self._jpeg_seq if self._jpeg is None else -1)
+            # Wait for a newly rendered frame; fall back to the last one.
+            jpeg, _ = self._wait_jpeg(self._jpeg_seq, timeout=3.0)
             if jpeg is None:
                 handler.send_error(503, "no frame yet")
                 return
