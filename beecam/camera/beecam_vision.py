@@ -225,7 +225,8 @@ class LivePreview:
         with self._clients_lock:
             if self._clients <= 0:
                 return False
-        return time.monotonic() - self._last_submit >= self.min_interval
+        # 20% slack so a preview rate equal to the camera rate keeps every frame.
+        return time.monotonic() - self._last_submit >= self.min_interval * 0.8
 
     def submit(self, frame: PreviewFrame):
         self._last_submit = time.monotonic()
