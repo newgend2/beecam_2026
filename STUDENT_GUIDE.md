@@ -12,14 +12,15 @@ In Raspberry Pi Imager:
 - **Settings (the gear / "Edit settings"):**
   - Hostname: your camera's name, e.g. `cam-12`
   - Username **`pi`** (keep this exact name) and a password you'll remember
-  - WiFi network name, password and country
+  - WiFi: leave blank (we connect by Ethernet). Set the WiFi country anyway.
   - Services tab: **Enable SSH** (password authentication)
 
 Write the card, put it in the Pi and power it up. First boot takes 1–2 minutes.
 
 ## 2. Connect
 
-From your Linux laptop, on the same WiFi:
+Plug the Pi's USB Ethernet adapter into the same wired network as your laptop
+(the network needs internet access for the install). From your Linux laptop:
 
 ```bash
 ssh pi@cam-12.local
