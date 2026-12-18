@@ -18,11 +18,14 @@ import json
 import socket
 import threading
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cv2
 import numpy as np
+
+import beecam_gallery
 
 
 # ---------------------------------------------------------------------------
@@ -187,6 +190,7 @@ INDEX_HTML = """<!doctype html>
  #v{{width:100%;height:100%;object-fit:contain;display:block}}
 </style></head><body>
 <div id="bar"><b>{host}</b>
+ <a href="/gallery" target="beecam_gallery" style="color:#7cc4ff">saved crops</a>
  <span><span class="k" style="border-color:#28e028"></span>new detection (saved)</span>
  <span><span class="k" style="border-color:#ff9a00"></span>stale (suppressed, not saved)</span>
  <span><span class="k" style="border-color:#3aa0ff"></span>inference region</span>
@@ -206,13 +210,14 @@ class LivePreview:
     """Renders submitted frames in a worker thread and serves them as MJPEG."""
 
     def __init__(self, bind: str, port: int, fps: float, jpeg_quality: int,
-                 max_width: int, status_fn=None):
+                 max_width: int, status_fn=None, save_root: str | None = None):
         self.bind = bind
         self.port = int(port)
         self.min_interval = 1.0 / max(0.2, float(fps))
         self.jpeg_quality = int(jpeg_quality)
         self.max_width = int(max_width)
         self.status_fn = status_fn
+        self.save_root = save_root
         self.hostname = socket.gethostname()
 
         self._clients = 0
@@ -250,6 +255,17 @@ class LivePreview:
             def log_message(self, *_args):
                 pass
 
+            def _send(self, code, content_type, body, cache="no-store"):
+                self.send_response(code)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", cache)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _send_json(self, obj):
+                self._send(200, "application/json", json.dumps(obj).encode())
+
             def do_GET(self):
                 path = self.path.split("?", 1)[0]
                 if path in ("/", "/index.html"):
@@ -267,6 +283,26 @@ class LivePreview:
                     self.send_header("Cache-Control", "no-store")
                     self.end_headers()
                     self.wfile.write(body)
+                elif path == "/gallery":
+                    body = beecam_gallery.GALLERY_HTML.replace("__HOST__", preview.hostname).encode()
+                    self._send(200, "text/html; charset=utf-8", body)
+                elif path == "/api/days":
+                    self._send_json(beecam_gallery.list_days(preview.save_root) if preview.save_root else [])
+                elif path == "/api/crops":
+                    query = urllib.parse.parse_qs(self.path.partition("?")[2])
+                    day = (query.get("day") or [""])[0]
+                    self._send_json(beecam_gallery.list_crops(preview.save_root, day) if preview.save_root else [])
+                elif path.startswith("/crops/"):
+                    parts = urllib.parse.unquote(path).split("/")
+                    file_path = None
+                    if len(parts) == 4 and preview.save_root:
+                        file_path = beecam_gallery.crop_path(preview.save_root, parts[2], parts[3])
+                    if file_path is None:
+                        self.send_error(404)
+                        return
+                    with open(file_path, "rb") as f:
+                        data = f.read()
+                    self._send(200, "image/jpeg", data, cache="max-age=86400")
                 elif path == "/stream.mjpg":
                     preview._stream(self)
                 elif path == "/frame.jpg":

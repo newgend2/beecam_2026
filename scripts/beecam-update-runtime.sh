@@ -195,6 +195,7 @@ sudo find "${APP_DIR}/camera" -maxdepth 1 -type f -name '*.py' \
     ! -name "${CAPTURE_SCRIPT}" \
     ! -name 'beecam_preview.py' \
     ! -name 'beecam_vision.py' \
+    ! -name 'beecam_gallery.py' \
     -delete
 sudo chown -R pi:pi "$APP_DIR"
 require_nonempty_file "${APP_DIR}/camera/packerout/insect_r7_roi3040/network.rpk"

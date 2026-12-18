@@ -1670,6 +1670,7 @@ def start_live_preview():
             jpeg_quality=cfg.live_preview_jpeg_quality,
             max_width=cfg.live_preview_width,
             status_fn=_status,
+            save_root=cfg.save_root,
         )
         live_preview.start()
         print(

@@ -72,6 +72,15 @@ Leave it open and go to **http://localhost:8080** in your browser. Resize the wi
 - **Orange box "STALE":** something that has sat still too long (a flower, a resting insect).
   It is ignored and not saved until it moves.
 
+### Browse the saved crops
+
+Click **saved crops** at the top of the live view (it opens in a new tab), or go to
+**http://localhost:8080/gallery**. New crops appear on their own, newest first.
+
+- Click a crop to open it. Scroll wheel zooms, drag pans, double-click zooms in or back to fit.
+- Left/right arrow keys step through crops; `+` `-` zoom, `0` fits, `1` shows actual pixels, `Esc` closes.
+- Use **Day** to pick another date and **Min confidence** to hide weak detections.
+
 ## 6. Change settings
 
 All settings live in `~/data/configs/` on the camera:

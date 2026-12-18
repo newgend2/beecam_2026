@@ -191,6 +191,7 @@ install_beecam_files() {
         ! -name 'beecam_capture_final.py' \
         ! -name 'beecam_preview.py' \
         ! -name 'beecam_vision.py' \
+        ! -name 'beecam_gallery.py' \
         -delete
     sudo chown -R pi:pi "${PI_HOME}/beecam"
 
