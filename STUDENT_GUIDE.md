@@ -19,8 +19,16 @@ Write the card, put it in the Pi and power it up. First boot takes 1–2 minutes
 
 ## 2. Connect
 
-Plug the Pi's USB Ethernet adapter into the same wired network as your laptop
-(the network needs internet access for the install). From your Linux laptop:
+Plug the Pi's USB Ethernet adapter into either a wired network with internet, or
+straight into your laptop. **The install needs internet on the Pi.** With a direct
+cable, share the laptop's internet (WiFi) to the cable:
+
+- GNOME Settings → Network → Wired → gear → IPv4 → **Shared to other computers**, then
+  turn the wired connection off and on; or
+- `nmcli con modify "Wired connection 1" ipv4.method shared && nmcli con up "Wired connection 1"`
+  (`nmcli con show` lists your connection's exact name).
+
+From your Linux laptop:
 
 ```bash
 ssh pi@cam-12.local
