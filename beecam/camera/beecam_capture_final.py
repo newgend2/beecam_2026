@@ -135,6 +135,7 @@ class AppConfig:
     threshold: float
     iou: float
     max_detections: int
+    max_box_px: int
     bbox_order: str
     bbox_normalization: bool
     ignore_dash_labels: bool
@@ -326,6 +327,7 @@ def read_config(config_path: str) -> AppConfig:
         threshold=getfloat("model", "threshold", fallback=0.30),
         iou=getfloat("model", "iou", fallback=0.65),
         max_detections=getint("model", "max_detections", fallback=10),
+        max_box_px=getint("model", "max_box_px", fallback=0),
         bbox_order=get("model", "bbox_order", fallback="yx"),
         bbox_normalization=getbool("model", "bbox_normalization", fallback=False),
         ignore_dash_labels=getbool("model", "ignore_dash_labels", fallback=False),
@@ -989,8 +991,22 @@ def parse_detections(metadata: dict):
     last_detections = [
         Detection(box, category, score, metadata)
         for box, score, category in detections_iter
+        if not box_too_large(box)
     ]
     return last_detections
+
+
+def box_too_large(coords) -> bool:
+    """True when [model] max_box_px is set and the box's longer side exceeds it.
+
+    coords are normalized (y0, x0, y1, x1) on the inference ROI; the limit is in
+    full-resolution sensor pixels, whatever sensor mode is in use.
+    """
+    if cfg.max_box_px <= 0 or inference_roi is None:
+        return False
+    y0, x0, y1, x1 = [float(v) for v in coords]
+    _rx, _ry, rw, rh = inference_roi
+    return max((x1 - x0) * rw, (y1 - y0) * rh) > cfg.max_box_px
 
 
 def metadata_has_current_inference(metadata: dict) -> bool:
