@@ -50,7 +50,7 @@ def main():
         print("ScalerCrop", md.get("ScalerCrop"))
         dets = [b.Detection(c, 0, conf, md) for c, conf in fake]
         for d, (c, _) in zip(dets, fake):
-            rx, ry, rw, rh = b.inference_roi
+            rx, ry, rw, rh = b.roi_in_main_pixels(*b.picam2.camera_configuration()["main"]["size"])
             expect = (rx + c[1] * rw, ry + c[0] * rh, (c[3] - c[1]) * rw, (c[2] - c[0]) * rh)
             err = max(abs(a - e) for a, e in zip(d.main_box, expect))
             print(f"main_box {tuple(round(v, 1) for v in d.main_box)} expected {tuple(round(v, 1) for v in expect)} max_err_px {err:.1f}")
@@ -72,7 +72,7 @@ def main():
     with open(os.path.join(day_dir, "detections.csv")) as f:
         rows = list(csv.DictReader(f))
     overlay = full.copy()
-    rx, ry, rw, rh = b.inference_roi
+    rx, ry, rw, rh = (int(round(v)) for v in b.roi_in_main_pixels(full.shape[1], full.shape[0]))
     cv2.rectangle(overlay, (rx, ry), (rx + rw, ry + rh), (255, 160, 58), 8)
     ok = True
     for r in rows:

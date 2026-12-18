@@ -909,12 +909,9 @@ def inference_coords_to_stream(coords, metadata: dict, stream: str) -> tuple:
     fy1 = ry + y1 * rh
 
     sensor_w, sensor_h = sensor_size
-    raw_w, raw_h = picam2.camera_configuration()["raw"]["size"]
-    cx, cy, cw, ch = metadata.get("ScalerCrop", (0, 0, raw_w, raw_h))
-    # ScalerCrop is in raw-mode pixels; express it on the full pixel array.
-    kx = sensor_w / float(raw_w)
-    ky = sensor_h / float(raw_h)
-    cx, cy, cw, ch = cx * kx, cy * ky, cw * kx, ch * ky
+    # libcamera reports ScalerCrop on the full pixel array, in every sensor
+    # mode (verified on the IMX500 in the 2x2-binned 2028x1520 mode).
+    cx, cy, cw, ch = metadata.get("ScalerCrop", (0, 0, sensor_w, sensor_h))
 
     out_w, out_h = picam2.camera_configuration()[stream]["size"]
     sx = out_w / float(cw)
@@ -1694,6 +1691,16 @@ def stop_live_preview():
         live_preview = None
 
 
+def roi_in_main_pixels(main_w: int, main_h: int):
+    """The inference ROI (full-sensor pixels) in main-stream pixels."""
+    if inference_roi is None or sensor_size is None:
+        return None
+    kx = main_w / float(sensor_size[0])
+    ky = main_h / float(sensor_size[1])
+    x, y, w, h = inference_roi
+    return (x * kx, y * ky, w * kx, h * ky)
+
+
 def submit_live_preview(request, detections, fresh, stale, has_current_inference, captured):
     """Hand a downscaled frame and its boxes to the preview thread (only while someone watches)."""
     global last_preview_boxes
@@ -1722,7 +1729,7 @@ def submit_live_preview(request, detections, fresh, stale, has_current_inference
             planes=small,
             scale=scale,
             boxes=list(last_preview_boxes),
-            roi=inference_roi,
+            roi=roi_in_main_pixels(w, h),
             captured=captured,
         ))
     except Exception as e:
