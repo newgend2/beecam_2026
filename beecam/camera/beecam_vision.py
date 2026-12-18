@@ -97,10 +97,12 @@ def decimate_bgr(planes: Yuv420Planes, step: int) -> np.ndarray:
     step = max(1, int(step))
     if step == 1:
         return i420_to_bgr(planes.y, planes.u, planes.v)
-    cstep = max(1, step // 2)
+    # Chroma planes are already half resolution; decimating them by the same
+    # step keeps them half the size of the decimated luma and covering the
+    # whole frame.
     y = planes.y[::step, ::step]
-    u = planes.u[::cstep, ::cstep][: y.shape[0] // 2, : y.shape[1] // 2]
-    v = planes.v[::cstep, ::cstep][: y.shape[0] // 2, : y.shape[1] // 2]
+    u = planes.u[::step, ::step][: y.shape[0] // 2, : y.shape[1] // 2]
+    v = planes.v[::step, ::step][: y.shape[0] // 2, : y.shape[1] // 2]
     return i420_to_bgr(y, u, v)
 
 
@@ -153,13 +155,16 @@ def grab_decimated_planes(planes: Yuv420Planes, max_width: int) -> tuple[Yuv420P
     scale maps full-resolution pixels to preview pixels.
     """
     step = max(1, int(np.ceil(planes.width / max(1, int(max_width)))))
-    if step % 2 and step > 1:
-        step += 1  # keep chroma decimation an integer
-    cstep = max(1, step // 2)
-    y = np.ascontiguousarray(planes.y[::step, ::step])
+    # Chroma planes are already half resolution: decimate them by the same
+    # step so they stay half the size of the decimated luma and cover the
+    # whole frame (step // 2 would show only the top-left quarter's colour).
+    y = planes.y[::step, ::step]
     h, w = y.shape
-    u = np.ascontiguousarray(planes.u[::cstep, ::cstep][: h // 2, : w // 2])
-    v = np.ascontiguousarray(planes.v[::cstep, ::cstep][: h // 2, : w // 2])
+    h -= h % 4
+    w -= w % 2
+    y = np.ascontiguousarray(y[:h, :w])
+    u = np.ascontiguousarray(planes.u[::step, ::step][: h // 2, : w // 2])
+    v = np.ascontiguousarray(planes.v[::step, ::step][: h // 2, : w // 2])
     return Yuv420Planes(y=y, u=u, v=v, width=w, height=h), 1.0 / step
 
 
